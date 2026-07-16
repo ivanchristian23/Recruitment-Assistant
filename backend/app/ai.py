@@ -1,0 +1,76 @@
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langfuse import get_client, propagate_attributes
+from langfuse.langchain import CallbackHandler
+
+from .config import get_settings
+from .schemas import CandidateRanking, InterviewQuestionSet, JobDescription
+
+
+SAFETY_PROMPT = """
+You assist professional recruiters. Base every conclusion only on supplied job-related evidence.
+Never infer or use protected characteristics, health, family status, religion, nationality, age,
+photographs, names, or other proxies. State missing evidence and uncertainty. Your output assists a
+human recruiter; it never makes a final employment decision.
+""".strip()
+
+
+def _model() -> ChatGoogleGenerativeAI:
+    settings = get_settings()
+    if not settings.google_api_key:
+        raise RuntimeError("GOOGLE_API_KEY is not configured")
+    return ChatGoogleGenerativeAI(
+        model=settings.gemini_model,
+        google_api_key=settings.google_api_key,
+        temperature=0.1,
+        max_retries=2,
+        timeout=45,
+    )
+
+
+def ranking_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT + "\nScore each approved criterion and quote concise CV evidence.",
+        response_format=ToolStrategy(CandidateRanking),
+        name="candidate_ranking_agent",
+    )
+
+
+def interview_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT + "\nCreate structured, job-relevant behavioral questions.",
+        response_format=ToolStrategy(InterviewQuestionSet),
+        name="interview_question_agent",
+    )
+
+
+def job_description_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT + "\nWrite concise, inclusive, outcome-focused job descriptions.",
+        response_format=ToolStrategy(JobDescription),
+        name="job_description_agent",
+    )
+
+
+async def run_structured(agent, prompt: str, *, user_id: str, session_id: str):
+    # Pass only opaque internal identifiers as attributes. The callback necessarily observes model
+    # inputs/outputs, so configure Langfuse sampling/redaction before processing real candidate data.
+    langfuse = get_client()
+    with langfuse.start_as_current_observation(as_type="span", name="recruitment-agent"):
+        with propagate_attributes(
+            user_id=user_id,
+            session_id=session_id,
+            tags=["recruitment", "gemini-2.5-flash-lite"],
+        ):
+            result = await agent.ainvoke(
+                {"messages": [{"role": "user", "content": prompt}]},
+                config={"callbacks": [CallbackHandler()]},
+            )
+    return result["structured_response"]
