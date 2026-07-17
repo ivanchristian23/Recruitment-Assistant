@@ -17,6 +17,14 @@
 | Email/calendar | Microsoft Graph or Google Workspace adapters | One provider-neutral application interface, with an approval step before any message is sent. |
 | Deployment | Frontend CDN/edge; API and workers on Cloud Run | Fits Gemini/Google environments, autoscaling, private networking, and workload identity. |
 
+## Implemented runtime topology
+
+The local Docker stack mirrors the production service boundaries: `web`, `api`, `worker`, PostgreSQL, Redis, and MinIO. API replicas are stateless. PostgreSQL is the source of truth, Redis carries transient work, and documents are addressed by object-storage keys rather than filesystem paths. This makes a move to managed Cloud SQL/AlloyDB, Memorystore, and Google Cloud Storage an infrastructure change rather than an application rewrite.
+
+CV parsing is queued through Celery and uses late acknowledgements plus low worker prefetch so a failed worker can safely retry work. Interactive AI calls currently return through the API for immediate recruiter feedback; bulk ranking and large transcript summarization should move to dedicated Celery queues (`documents`, `ranking`, `summaries`, `communication`) as volume grows.
+
+The schema indexes tenant, status, stage, job, candidate, interview time, and audit actions. Every query entering through the recruitment API is scoped by `organization_id`. Production should additionally enable PostgreSQL row-level security and inject the verified organization from OIDC claims at transaction start.
+
 ## System shape
 
 ```mermaid
@@ -90,3 +98,11 @@ Build a de-identified evaluation dataset before changing prompts or models. Requ
 - Encrypt transit and storage; use short-lived signed URLs, least-privilege service accounts, SSO/MFA, tenant isolation, and configurable deletion/retention.
 - Run a jurisdiction-specific legal and bias review before production use.
 
+## Scaling milestones
+
+1. **Up to ~25 recruiters:** one API container, two workers, managed PostgreSQL, managed Redis, and object storage. Add daily backups and point-in-time recovery.
+2. **Multiple departments/regions:** horizontally scale API replicas, split Celery queues, introduce tenant rate limits, connection pooling through PgBouncer, and read replicas for analytics.
+3. **High-volume hiring:** event outbox from PostgreSQL, idempotent consumers, batch Gemini requests, per-tenant budgets, partitioned audit/stage-event tables, and a warehouse replica for reporting.
+4. **Enterprise integrations:** provider adapters for ATS/HRIS, Microsoft Graph/Google Workspace, SCIM provisioning, customer-managed encryption keys, regional data residency, and immutable audit export.
+
+Do not introduce microservices merely for team boundaries. Extract a service only when it needs an independent scaling profile, security boundary, or deployment cadence. The first likely extractions are document processing and outbound communications.

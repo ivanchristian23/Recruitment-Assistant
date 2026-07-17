@@ -5,7 +5,13 @@ from langfuse import get_client, propagate_attributes
 from langfuse.langchain import CallbackHandler
 
 from .config import get_settings
-from .schemas import CandidateRanking, InterviewQuestionSet, JobDescription
+from .schemas import (
+    CandidateRanking,
+    InterviewQuestionSet,
+    InterviewSummary,
+    JobDescription,
+    MessageContent,
+)
 
 
 SAFETY_PROMPT = """
@@ -33,7 +39,8 @@ def ranking_agent():
     return create_agent(
         _model(),
         tools=[],
-        system_prompt=SAFETY_PROMPT + "\nScore each approved criterion and quote concise CV evidence.",
+        system_prompt=SAFETY_PROMPT
+        + "\nScore each approved criterion and quote concise CV evidence.",
         response_format=ToolStrategy(CandidateRanking),
         name="candidate_ranking_agent",
     )
@@ -53,9 +60,32 @@ def job_description_agent():
     return create_agent(
         _model(),
         tools=[],
-        system_prompt=SAFETY_PROMPT + "\nWrite concise, inclusive, outcome-focused job descriptions.",
+        system_prompt=SAFETY_PROMPT
+        + "\nWrite concise, inclusive, outcome-focused job descriptions.",
         response_format=ToolStrategy(JobDescription),
         name="job_description_agent",
+    )
+
+
+def interview_summary_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT
+        + "\nSummarize only evidence in the supplied interview notes. Mark missing evidence.",
+        response_format=ToolStrategy(InterviewSummary),
+        name="interview_summary_agent",
+    )
+
+
+def communication_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT
+        + "\nDraft concise candidate communication. Never claim the message was sent.",
+        response_format=ToolStrategy(MessageContent),
+        name="candidate_communication_agent",
     )
 
 

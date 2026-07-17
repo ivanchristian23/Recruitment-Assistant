@@ -11,7 +11,14 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://atlas:atlas@localhost:5432/atlas"
     redis_url: str = "redis://localhost:6379/0"
+    object_storage_endpoint: str = "http://localhost:9000"
+    object_storage_access_key: str = "atlas"
+    object_storage_secret_key: str = "atlas-secret"
     object_storage_bucket: str = "atlas-recruit-cvs"
+    object_storage_region: str = "us-east-1"
+    max_cv_size_mb: int = 10
+    run_tasks_eagerly: bool = True
+    seed_demo_data: bool = True
 
     google_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash-lite"
@@ -19,7 +26,7 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = None
     langfuse_base_url: str = "https://cloud.langfuse.com"
 
-    model_config = SettingsConfigDict(env_file="../.env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
 
 
 @lru_cache

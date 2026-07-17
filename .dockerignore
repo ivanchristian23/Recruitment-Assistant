@@ -1,0 +1,13 @@
+.git
+.env
+.venv
+node_modules
+dist
+.next
+.vinext
+.wrangler
+outputs
+work
+backend/.venv
+**/__pycache__
+**/*.pyc
