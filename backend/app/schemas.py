@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -16,6 +16,7 @@ class CandidateStage(StrEnum):
 
 
 class Criterion(BaseModel):
+    criterion_id: str = ""
     name: str
     description: str = ""
     weight: int = Field(ge=0, le=100)
@@ -23,10 +24,20 @@ class Criterion(BaseModel):
 
 
 class CandidateEvidence(BaseModel):
+    criterion_id: str = ""
     criterion: str
     score: int = Field(ge=0, le=100)
     evidence: list[str]
     gaps: list[str] = []
+    confidence: Literal["low", "medium", "high"] = "medium"
+    required: bool = False
+    weight: int = Field(default=0, ge=0, le=100)
+    required_missing: bool = False
+
+
+class CandidateAssessmentSet(BaseModel):
+    assessments: list[CandidateEvidence]
+    uncertainty: list[str] = []
 
 
 class CandidateRanking(BaseModel):
@@ -34,6 +45,9 @@ class CandidateRanking(BaseModel):
     recommendation: str
     evidence: list[CandidateEvidence]
     uncertainty: list[str]
+    required_gaps: list[str] = []
+    confidence: Literal["low", "medium", "high"] = "medium"
+    scoring_method: str = "weighted-criteria-v2"
 
 
 class InterviewQuestion(BaseModel):
@@ -112,6 +126,7 @@ class JobUpdate(BaseModel):
     description: str | None = None
     hiring_manager: str | None = None
     status: str | None = None
+    criteria: list[Criterion] | None = None
 
 
 class JobView(JobCreate):
@@ -122,7 +137,7 @@ class JobView(JobCreate):
 
 class CandidateCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=180)
-    email: EmailStr
+    email: EmailStr | None = None
     phone: str = ""
     location: str = ""
     headline: str = ""
@@ -147,11 +162,14 @@ class ApplicationView(BaseModel):
     job_title: str
     candidate_id: uuid.UUID
     candidate_name: str
-    candidate_email: str
+    candidate_email: str | None
     candidate_headline: str
     stage: str
     score: int | None
     recommendation: str
+    ranking_status: str = "not_ranked"
+    required_gaps: list[str] = []
+    ranking_confidence: str = ""
     created_at: datetime
 
 
@@ -167,7 +185,37 @@ class DocumentView(BaseModel):
     size_bytes: int
     status: str
     parse_error: str
+    malware_scan_status: str = "pending"
+    parser: str = ""
     created_at: datetime
+
+
+class RankingDetailView(CandidateRanking):
+    application_id: uuid.UUID
+    model: str
+    prompt_version: str
+    status: str
+    created_at: datetime
+
+
+class BatchItemView(BaseModel):
+    id: uuid.UUID
+    application_id: uuid.UUID | None
+    document_id: uuid.UUID | None
+    filename: str
+    status: str
+    error: str
+
+
+class BatchView(BaseModel):
+    id: uuid.UUID
+    job_id: uuid.UUID
+    status: str
+    total_files: int
+    completed_files: int
+    failed_files: int
+    created_at: datetime
+    items: list[BatchItemView] = []
 
 
 class InterviewCreate(BaseModel):
@@ -210,7 +258,7 @@ class MessageDraftView(BaseModel):
     id: uuid.UUID
     application_id: uuid.UUID
     candidate_name: str
-    candidate_email: str
+    candidate_email: str | None
     subject: str
     body: str
     status: str

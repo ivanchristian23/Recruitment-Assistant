@@ -1,3 +1,5 @@
+import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,11 +15,12 @@ from .models import (
     Interview,
     Job,
     JobCriterion,
+    JobVersion,
     Organization,
     RankingRun,
     User,
 )
-from .schemas import CandidateEvidence, CandidateRanking, Criterion
+from .schemas import CandidateAssessmentSet, CandidateEvidence, CandidateRanking, Criterion
 
 
 DEMO_ORG_SLUG = "atlas-demo"
@@ -160,10 +163,51 @@ def application_query(org_id: uuid.UUID):
     )
 
 
-def deterministic_rank(criteria: list[Criterion], cv_text: str) -> CandidateRanking:
+def criteria_fingerprint(criteria: list[Criterion]) -> str:
+    payload = [
+        {
+            "criterion_id": item.criterion_id,
+            "name": item.name,
+            "description": item.description,
+            "weight": item.weight,
+            "required": item.required,
+        }
+        for item in criteria
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def create_job_version(
+    db: Session, job: Job, criteria: list[Criterion], approved_by_id: uuid.UUID | None
+) -> JobVersion:
+    latest = (
+        db.scalar(
+            select(func.max(JobVersion.version)).where(JobVersion.job_id == job.id)
+        )
+        or 0
+    )
+    version = JobVersion(
+        organization_id=job.organization_id,
+        job_id=job.id,
+        version=latest + 1,
+        title=job.title,
+        description=job.description,
+        criteria=[item.model_dump() for item in criteria],
+        criteria_hash=criteria_fingerprint(criteria),
+        approved_by_id=approved_by_id,
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+def deterministic_assessments(
+    criteria: list[Criterion], cv_text: str
+) -> CandidateAssessmentSet:
     normalized = re.sub(r"\s+", " ", cv_text.lower())
     evidence: list[CandidateEvidence] = []
-    weighted = 0.0
     for criterion in criteria:
         tokens = [
             token
@@ -177,45 +221,160 @@ def deterministic_rank(criteria: list[Criterion], cv_text: str) -> CandidateRank
         score = min(100, round(coverage * 115))
         if criterion.required and not matches:
             score = 0
-        weighted += score * criterion.weight / 100
+        snippets = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+|\n+", cv_text)
+            if any(match in sentence.lower() for match in matches)
+        ][:3]
         evidence.append(
             CandidateEvidence(
+                criterion_id=criterion.criterion_id,
                 criterion=criterion.name,
                 score=score,
-                evidence=[f"CV contains job-related evidence: {', '.join(matches[:8])}"]
-                if matches
-                else [],
+                evidence=snippets,
                 gaps=[] if matches else ["No explicit evidence found in the CV text"],
+                confidence="low",
+                required=criterion.required,
+                weight=criterion.weight,
+                required_missing=criterion.required and not matches,
             )
         )
-    overall = round(weighted)
+    return CandidateAssessmentSet(
+        assessments=evidence,
+        uncertainty=["Deterministic keyword fallback; recruiter validation required"],
+    )
+
+
+def _grounded_quotes(quotes: list[str], cv_text: str) -> list[str]:
+    normalized_cv = re.sub(r"\s+", " ", cv_text).casefold()
+    return [
+        quote.strip()
+        for quote in quotes
+        if quote.strip() and re.sub(r"\s+", " ", quote).casefold() in normalized_cv
+    ][:5]
+
+
+def calculate_ranking(
+    criteria: list[Criterion],
+    assessment_set: CandidateAssessmentSet,
+    cv_text: str,
+    *,
+    scoring_method: str = "weighted-criteria-v2",
+) -> CandidateRanking:
+    by_id = {
+        item.criterion_id: item
+        for item in assessment_set.assessments
+        if item.criterion_id
+    }
+    by_name = {item.criterion.casefold(): item for item in assessment_set.assessments}
+    evidence: list[CandidateEvidence] = []
+    uncertainty = list(assessment_set.uncertainty)
+    weighted = 0.0
+    required_gaps: list[str] = []
+
+    for criterion in criteria:
+        assessment = by_id.get(criterion.criterion_id) or by_name.get(criterion.name.casefold())
+        if not assessment:
+            assessment = CandidateEvidence(
+                criterion_id=criterion.criterion_id,
+                criterion=criterion.name,
+                score=0,
+                evidence=[],
+                gaps=["The assessment did not return this approved criterion"],
+                confidence="low",
+            )
+            uncertainty.append(f"Missing assessment for {criterion.name}")
+
+        grounded = _grounded_quotes(assessment.evidence, cv_text)
+        if assessment.evidence and not grounded:
+            uncertainty.append(f"Unverified quotation removed for {criterion.name}")
+        score = assessment.score if grounded else min(assessment.score, 40)
+        missing = criterion.required and (score < 50 or not grounded)
+        if missing:
+            required_gaps.append(criterion.name)
+        item = assessment.model_copy(
+            update={
+                "criterion_id": criterion.criterion_id,
+                "criterion": criterion.name,
+                "score": score,
+                "evidence": grounded,
+                "required": criterion.required,
+                "weight": criterion.weight,
+                "required_missing": missing,
+                "gaps": assessment.gaps
+                or ([] if grounded else ["No verifiable evidence found in the CV"]),
+            }
+        )
+        evidence.append(item)
+        weighted += score * criterion.weight / 100
+
+    overall = max(0, min(100, round(weighted)))
     recommendation = (
-        "Strong review"
+        "Required requirement missing"
+        if required_gaps
+        else "Strong evidence match"
         if overall >= 75
-        else "Recruiter review"
+        else "Recruiter review recommended"
         if overall >= 50
-        else "Evidence gaps require review"
+        else "Limited evidence match"
+    )
+    confidence_values = [item.confidence for item in evidence]
+    confidence = (
+        "low"
+        if "low" in confidence_values or len(evidence) != len(criteria)
+        else "medium"
+        if "medium" in confidence_values
+        else "high"
     )
     return CandidateRanking(
         overall_score=overall,
         recommendation=recommendation,
         evidence=evidence,
-        uncertainty=["Deterministic keyword score; recruiter validation required"],
+        uncertainty=list(dict.fromkeys(uncertainty)),
+        required_gaps=required_gaps,
+        confidence=confidence,
+        scoring_method=scoring_method,
     )
 
 
+def deterministic_rank(criteria: list[Criterion], cv_text: str) -> CandidateRanking:
+    return calculate_ranking(criteria, deterministic_assessments(criteria, cv_text), cv_text)
+
+
 def save_ranking(
-    db: Session, application: Application, ranking: CandidateRanking, model: str
+    db: Session,
+    application: Application,
+    ranking: CandidateRanking,
+    model: str,
+    *,
+    document_id: uuid.UUID | None = None,
+    job_version_id: uuid.UUID | None = None,
+    criteria_hash: str = "",
+    fallback_used: bool = False,
 ) -> RankingRun:
     run = RankingRun(
         application_id=application.id,
+        document_id=document_id,
+        job_version_id=job_version_id,
         model=model,
+        prompt_version="v2",
+        status="completed",
+        criteria_hash=criteria_hash,
+        scoring_method=ranking.scoring_method,
+        fallback_used=fallback_used,
         overall_score=ranking.overall_score,
         recommendation=ranking.recommendation,
         evidence=[item.model_dump() for item in ranking.evidence],
         uncertainty=ranking.uncertainty,
     )
     application.score = ranking.overall_score
-    application.recommendation = ranking.recommendation
+    application.recommendation = (
+        f"Fallback review required — {ranking.recommendation}"
+        if fallback_used
+        else ranking.recommendation
+    )
+    application.ranking_status = "needs_review" if fallback_used else "completed"
+    application.required_gaps = ranking.required_gaps
+    application.ranking_confidence = ranking.confidence
     db.add(run)
     return run

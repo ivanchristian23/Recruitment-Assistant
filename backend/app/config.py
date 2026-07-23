@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     object_storage_bucket: str = "atlas-recruit-cvs"
     object_storage_region: str = "us-east-1"
     max_cv_size_mb: int = 10
+    max_batch_files: int = 200
+    max_batch_total_mb: int = 250
+    clamd_host: str | None = None
+    clamd_port: int = 3310
+    require_malware_scan: bool = False
     run_tasks_eagerly: bool = True
     seed_demo_data: bool = True
 

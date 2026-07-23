@@ -24,17 +24,31 @@ The API applies the Alembic migration automatically. On first use it creates a l
 
 Stop containers with `docker compose down`. Add `-v` only when you intentionally want to delete PostgreSQL, Redis, and CV-storage volumes.
 
+For production, set `REQUIRE_MALWARE_SCAN=true` and provide `CLAMD_HOST`. Without that flag, an unavailable scanner is recorded rather than blocking local development.
+
 ## Implemented workflows
 
-- Create and update jobs with criteria whose weights must total 100%.
-- Create candidates, upload PDF/DOCX CVs, store them in MinIO, and parse them in Celery workers.
+- Create and update jobs with recruiter-approved criteria whose weights total 100%; every rubric is versioned.
+- Upload up to 200 PDF/DOCX CVs to one job, store them in MinIO, and monitor per-file progress.
+- Validate file signatures, optionally scan with ClamAV, and OCR scanned PDF pages with Tesseract.
 - Add candidates to jobs, update stages, and retain stage history.
-- Rank applications against the approved criteria, storing evidence, uncertainty, model, prompt version, and overall score.
+- Rank asynchronously against approved criteria. The model assesses criteria; the server verifies evidence and calculates the weighted percentage.
+- Review required gaps, criterion scores, quotations, confidence, uncertainty, fallback use, model, prompt, and job version.
 - Schedule interviews, generate structured questions, capture notes, and create summaries.
 - Generate job descriptions and candidate messages.
 - Require human approval before a message can move to the simulated development sender.
 - Show live dashboard counts, candidate ranking, interviews, pipeline filters, and message approval state.
 - Record audit events for sensitive recruiter actions.
+
+## Bulk CV ranking
+
+1. Create a job and approve weighted criteria totaling 100%.
+2. Open **Candidates**, select the job, and upload the CV files.
+3. Celery processes parsing/OCR and ranking on background queues.
+4. The UI reports batch progress and sorts completed candidates by match score.
+5. Select a candidate to inspect evidence, gaps, confidence, and scoring metadata.
+
+The percentage is an evidence match against the approved rubric, not a prediction of job performance or an automated hiring decision.
 
 ## Services
 

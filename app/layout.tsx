@@ -10,18 +10,18 @@ export async function generateMetadata(): Promise<Metadata> {
 
   return {
     metadataBase: base,
-    title: "Atlas Recruit — AI recruitment workspace",
-    description: "An AI-assisted workspace for fair, fast and human-led recruitment.",
+    title: "Atlas Recruit — Evidence-based CV ranking",
+    description: "Rank CV batches against recruiter-approved job criteria with reviewable evidence.",
     icons: { icon: "/favicon.svg", shortcut: "/favicon.svg" },
     openGraph: {
       title: "Atlas Recruit",
-      description: "Human-led hiring, accelerated by AI.",
+      description: "Evidence-based CV ranking with transparent weighted criteria.",
       images: [{ url: new URL("/og.png", base), width: 1200, height: 630, alt: "Atlas Recruit dashboard" }],
     },
     twitter: {
       card: "summary_large_image",
       title: "Atlas Recruit",
-      description: "Human-led hiring, accelerated by AI.",
+      description: "Evidence-based CV ranking with transparent weighted criteria.",
       images: [new URL("/og.png", base)],
     },
   };

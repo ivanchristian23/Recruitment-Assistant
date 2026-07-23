@@ -40,6 +40,10 @@ services:
       timeout: 5s
       retries: 12
 
+  clamav:
+    image: clamav/clamav:stable
+    volumes: ["atlas_clamav:/var/lib/clamav"]
+
   api:
     build: ./backend
     environment: &api_environment
@@ -50,6 +54,9 @@ services:
       OBJECT_STORAGE_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY:-atlas}
       OBJECT_STORAGE_SECRET_KEY: ${OBJECT_STORAGE_SECRET_KEY:-atlas-secret}
       OBJECT_STORAGE_BUCKET: atlas-recruit-cvs
+      CLAMD_HOST: clamav
+      CLAMD_PORT: "3310"
+      REQUIRE_MALWARE_SCAN: "false"
       RUN_TASKS_EAGERLY: "false"
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       GEMINI_MODEL: gemini-2.5-flash-lite
@@ -69,7 +76,7 @@ services:
 
   worker:
     build: ./backend
-    command: celery -A app.tasks.celery_app worker --loglevel=INFO --concurrency=2
+    command: celery -A app.tasks.celery_app worker --loglevel=INFO --concurrency=2 -Q documents,ranking,celery
     environment: *api_environment
     depends_on:
       postgres: {condition: service_healthy}
@@ -90,4 +97,5 @@ volumes:
   atlas_postgres:
   atlas_redis:
   atlas_minio:
+  atlas_clamav:
 

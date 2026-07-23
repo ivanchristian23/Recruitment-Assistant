@@ -21,7 +21,7 @@
 
 The local Docker stack mirrors the production service boundaries: `web`, `api`, `worker`, PostgreSQL, Redis, and MinIO. API replicas are stateless. PostgreSQL is the source of truth, Redis carries transient work, and documents are addressed by object-storage keys rather than filesystem paths. This makes a move to managed Cloud SQL/AlloyDB, Memorystore, and Google Cloud Storage an infrastructure change rather than an application rewrite.
 
-CV parsing is queued through Celery and uses late acknowledgements plus low worker prefetch so a failed worker can safely retry work. Interactive AI calls currently return through the API for immediate recruiter feedback; bulk ranking and large transcript summarization should move to dedicated Celery queues (`documents`, `ranking`, `summaries`, `communication`) as volume grows.
+CV parsing and batch ranking are queued through Celery and use late acknowledgements plus low worker prefetch so a failed worker can safely retry work. Document and ranking tasks use separate queues. Batch records retain per-file state and support retrying failed items.
 
 The schema indexes tenant, status, stage, job, candidate, interview time, and audit actions. Every query entering through the recruitment API is scoped by `organization_id`. Production should additionally enable PostgreSQL row-level security and inject the verified organization from OIDC claims at transaction start.
 
@@ -46,7 +46,7 @@ flowchart LR
 Use small, named agents behind deterministic workflows—not one autonomous “recruiter” agent.
 
 1. **CV extraction agent** converts already-extracted PDF/DOCX text to a typed candidate profile. Deterministic parsers extract the text first.
-2. **Ranking agent** scores only recruiter-approved, job-related criteria. The service computes the final weighted total and retains evidence per criterion.
+2. **Ranking agent** assesses only recruiter-approved, job-related criteria. It cannot provide the final percentage. The service verifies quotations, computes the weighted total, flags required gaps, and retains evidence per criterion.
 3. **Interview agent** creates structured questions, follow-ups, and expected evidence from the role and candidate gaps.
 4. **Job-description agent** drafts inclusive, outcome-based descriptions from approved inputs.
 5. **Communication agent** drafts messages. It has no send tool; a human approves and a separate service sends.
@@ -71,11 +71,12 @@ Every business record carries `organization_id`; enforce tenant isolation in que
 
 1. Browser requests an upload URL and sends the file directly to object storage.
 2. API validates owner, extension, MIME type, size, malware-scan status, and checksum.
-3. Worker extracts PDF/DOCX text; OCR runs only for scanned pages.
-4. PII is separated from job-relevant profile data. Raw documents remain encrypted with restricted access.
+3. Worker extracts PDF/DOCX text; Tesseract OCR runs only for PDF pages without sufficient embedded text.
+4. Contact and protected fields are redacted from ranking input. Raw documents remain encrypted with restricted access.
 5. Extraction agent produces a validated profile with source-page references and confidence.
 6. Ranking workflow compares that profile with an immutable version of approved job criteria.
-7. Recruiter reviews evidence and can override the recommendation with a reason.
+7. The model returns criterion assessments; the server validates criteria and evidence before calculating the weighted match score.
+8. Recruiter reviews evidence and can override the recommendation with a reason.
 
 ## Tracing and evaluation
 

@@ -57,6 +57,29 @@ class Job(IdMixin, Base):
         back_populates="job", cascade="all, delete-orphan", order_by="JobCriterion.position"
     )
     applications: Mapped[list["Application"]] = relationship(back_populates="job")
+    versions: Mapped[list["JobVersion"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+
+
+class JobVersion(IdMixin, Base):
+    __tablename__ = "job_versions"
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    criteria: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    criteria_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    approved_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    job: Mapped["Job"] = relationship(back_populates="versions")
+    __table_args__ = (UniqueConstraint("job_id", "version"),)
 
 
 class JobCriterion(IdMixin, Base):
@@ -76,7 +99,7 @@ class Candidate(IdMixin, Base):
         ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
     full_name: Mapped[str] = mapped_column(String(180), nullable=False)
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     phone: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     location: Mapped[str] = mapped_column(String(160), default="", nullable=False)
     headline: Mapped[str] = mapped_column(String(240), default="", nullable=False)
@@ -104,6 +127,11 @@ class CandidateDocument(IdMixin, Base):
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="uploaded", index=True, nullable=False)
     extracted_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    pages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    parser: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    malware_scan_status: Mapped[str] = mapped_column(
+        String(30), default="pending", index=True, nullable=False
+    )
     parse_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
     candidate: Mapped[Candidate] = relationship(back_populates="documents")
 
@@ -123,6 +151,11 @@ class Application(IdMixin, Base):
     )
     score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recommendation: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    ranking_status: Mapped[str] = mapped_column(
+        String(30), default="not_ranked", index=True, nullable=False
+    )
+    required_gaps: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    ranking_confidence: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     job: Mapped[Job] = relationship(back_populates="applications")
     candidate: Mapped[Candidate] = relationship(back_populates="applications")
@@ -157,13 +190,63 @@ class RankingRun(IdMixin, Base):
     application_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("applications.id", ondelete="CASCADE"), index=True
     )
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("candidate_documents.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    job_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("job_versions.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     model: Mapped[str] = mapped_column(String(100), nullable=False)
-    prompt_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(50), default="v2", nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="completed", index=True, nullable=False)
+    error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    criteria_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    scoring_method: Mapped[str] = mapped_column(
+        String(80), default="weighted-criteria-v2", nullable=False
+    )
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     overall_score: Mapped[int] = mapped_column(Integer, nullable=False)
     recommendation: Mapped[str] = mapped_column(Text, nullable=False)
     evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
     uncertainty: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     application: Mapped[Application] = relationship(back_populates="rankings")
+
+
+class CVBatch(IdMixin, Base):
+    __tablename__ = "cv_batches"
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("jobs.id", ondelete="CASCADE"), index=True
+    )
+    uploaded_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(30), default="uploaded", index=True, nullable=False)
+    total_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    items: Mapped[list["CVBatchItem"]] = relationship(
+        back_populates="batch", cascade="all, delete-orphan", order_by="CVBatchItem.created_at"
+    )
+
+
+class CVBatchItem(IdMixin, Base):
+    __tablename__ = "cv_batch_items"
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("cv_batches.id", ondelete="CASCADE"), index=True
+    )
+    application_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("applications.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("candidate_documents.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="uploaded", index=True, nullable=False)
+    error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    batch: Mapped[CVBatch] = relationship(back_populates="items")
 
 
 class Interview(IdMixin, Base):

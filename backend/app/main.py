@@ -1,34 +1,40 @@
+import re
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .ai import (
     communication_agent,
     interview_agent,
     interview_summary_agent,
     job_description_agent,
-    ranking_agent,
     run_structured,
 )
 from .config import get_settings
 from .db import get_db
+from .file_security import scan_for_malware, validate_cv_content
 from .models import (
     Application,
     Candidate,
     CandidateDocument,
+    CVBatch,
+    CVBatchItem,
     Interview,
     Job,
     JobCriterion,
     MessageDraft,
+    RankingRun,
     StageEvent,
 )
 from .schemas import (
     ApplicationCreate,
     ApplicationView,
+    BatchItemView,
+    BatchView,
     CandidateCreate,
     CandidateRanking,
     CandidateView,
@@ -50,19 +56,20 @@ from .schemas import (
     MessageDraftCreate,
     MessageDraftView,
     RankingRequest,
+    RankingDetailView,
     StageUpdate,
     Criterion,
 )
 from .services import (
     application_query,
     audit,
-    deterministic_rank,
+    create_job_version,
     ensure_demo_tenant,
-    save_ranking,
     seed_demo_data,
 )
+from .ranking import evaluate_cv, rank_application_record
 from .storage import put_cv
-from .tasks import process_candidate_document
+from .tasks import process_candidate_document, process_cv_batch
 
 
 settings = get_settings()
@@ -108,6 +115,7 @@ def create_app() -> FastAPI:
             application_count=len(job.applications),
             criteria=[
                 {
+                    "criterion_id": str(item.id),
                     "name": item.name,
                     "description": item.description,
                     "weight": item.weight,
@@ -116,6 +124,18 @@ def create_app() -> FastAPI:
                 for item in job.criteria
             ],
         )
+
+    def approved_criteria(job: Job) -> list[Criterion]:
+        return [
+            Criterion(
+                criterion_id=str(item.id),
+                name=item.name,
+                description=item.description,
+                weight=item.weight,
+                required=item.required,
+            )
+            for item in job.criteria
+        ]
 
     def candidate_view(candidate: Candidate) -> CandidateView:
         return CandidateView(
@@ -142,6 +162,9 @@ def create_app() -> FastAPI:
             stage=item.stage,
             score=item.score,
             recommendation=item.recommendation,
+            ranking_status=item.ranking_status,
+            required_gaps=item.required_gaps,
+            ranking_confidence=item.ranking_confidence,
             created_at=item.created_at,
         )
 
@@ -262,6 +285,7 @@ def create_app() -> FastAPI:
         ]
         db.add(job)
         db.flush()
+        create_job_version(db, job, approved_criteria(job), user.id)
         audit(db, org.id, user.id, "job.created", "job", job.id, {"title": job.title})
         db.commit()
         db.refresh(job)
@@ -277,8 +301,25 @@ def create_app() -> FastAPI:
         )
         if not job:
             raise HTTPException(404, "Job not found")
-        for key, value in payload.model_dump(exclude_none=True).items():
+        changes = payload.model_dump(exclude_none=True)
+        criteria_payload = changes.pop("criteria", None)
+        if criteria_payload is not None:
+            if sum(item["weight"] for item in criteria_payload) != 100:
+                raise HTTPException(422, "Criterion weights must total 100")
+            job.criteria = [
+                JobCriterion(
+                    name=item["name"],
+                    description=item["description"],
+                    weight=item["weight"],
+                    required=item["required"],
+                    position=index,
+                )
+                for index, item in enumerate(criteria_payload)
+            ]
+        for key, value in changes.items():
             setattr(job, key, value)
+        db.flush()
+        create_job_version(db, job, approved_criteria(job), user.id)
         audit(
             db, org.id, user.id, "job.updated", "job", job.id, payload.model_dump(exclude_none=True)
         )
@@ -352,7 +393,13 @@ def create_app() -> FastAPI:
             raise HTTPException(413, "CV exceeds the configured size limit")
         if not file.filename:
             raise HTTPException(422, "Filename is required")
-        content_type = file.content_type or "application/octet-stream"
+        try:
+            content_type = validate_cv_content(content, file.filename)
+            scan_status = scan_for_malware(content)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
         storage_key = f"{org.id}/{candidate.id}/{uuid.uuid4()}-{file.filename}"
         try:
             checksum = put_cv(storage_key, content, content_type)
@@ -368,6 +415,9 @@ def create_app() -> FastAPI:
             storage_key=storage_key,
             status="uploaded",
             extracted_text="",
+            pages=[],
+            parser="",
+            malware_scan_status=scan_status,
             parse_error="",
         )
         db.add(document)
@@ -391,19 +441,206 @@ def create_app() -> FastAPI:
             size_bytes=document.size_bytes,
             status=document.status,
             parse_error=document.parse_error,
+            malware_scan_status=document.malware_scan_status,
+            parser=document.parser,
             created_at=document.created_at,
         )
 
+    @app.post(
+        f"{settings.api_prefix}/jobs/{{job_id}}/cv-batches",
+        response_model=BatchView,
+        status_code=202,
+    )
+    async def upload_cv_batch(
+        job_id: uuid.UUID,
+        files: list[UploadFile] = File(...),
+        ctx=Depends(tenant),
+    ):
+        db, org, user = ctx
+        job = db.scalar(
+            select(Job).where(Job.id == job_id, Job.organization_id == org.id)
+        )
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if not files:
+            raise HTTPException(422, "Select at least one CV")
+        if len(files) > settings.max_batch_files:
+            raise HTTPException(
+                422, f"A batch can contain at most {settings.max_batch_files} CVs"
+            )
+
+        prepared_files: list[tuple[str, bytes, str, str]] = []
+        total_bytes = 0
+        for index, file in enumerate(files, start=1):
+            filename = file.filename or f"candidate-{index}.pdf"
+            content = await file.read()
+            if len(content) > settings.max_cv_size_mb * 1024 * 1024:
+                raise HTTPException(413, f"{filename} exceeds the configured size limit")
+            total_bytes += len(content)
+            if total_bytes > settings.max_batch_total_mb * 1024 * 1024:
+                raise HTTPException(413, "The CV batch exceeds the total upload size limit")
+            try:
+                content_type = validate_cv_content(content, filename)
+                scan_status = scan_for_malware(content)
+            except ValueError as exc:
+                raise HTTPException(422, f"{filename}: {exc}") from exc
+            except RuntimeError as exc:
+                raise HTTPException(503, f"{filename}: {exc}") from exc
+            prepared_files.append((filename, content, content_type, scan_status))
+
+        batch = CVBatch(
+            organization_id=org.id,
+            job_id=job.id,
+            uploaded_by_id=user.id,
+            status="uploading",
+            total_files=len(files),
+        )
+        db.add(batch)
+        db.flush()
+
+        for index, (filename, content, content_type, scan_status) in enumerate(
+            prepared_files, start=1
+        ):
+            stem = filename.rsplit(".", 1)[0]
+            candidate_name = re.sub(r"[_-]+", " ", stem).strip() or f"Candidate {index}"
+            candidate = Candidate(
+                organization_id=org.id,
+                full_name=candidate_name[:180],
+                email=None,
+                source="bulk_cv_upload",
+            )
+            db.add(candidate)
+            db.flush()
+            application = Application(
+                organization_id=org.id,
+                job_id=job.id,
+                candidate_id=candidate.id,
+                stage="applied",
+                owner_id=user.id,
+                ranking_status="queued",
+            )
+            db.add(application)
+            db.flush()
+            storage_key = f"{org.id}/{candidate.id}/{uuid.uuid4()}-{filename}"
+            try:
+                checksum = put_cv(storage_key, content, content_type)
+            except Exception as exc:
+                raise HTTPException(503, "CV storage is unavailable") from exc
+            document = CandidateDocument(
+                organization_id=org.id,
+                candidate_id=candidate.id,
+                filename=filename,
+                content_type=content_type,
+                size_bytes=len(content),
+                checksum=checksum,
+                storage_key=storage_key,
+                status="uploaded",
+                extracted_text="",
+                pages=[],
+                parser="",
+                malware_scan_status=scan_status,
+                parse_error="",
+            )
+            db.add(document)
+            db.flush()
+            db.add(
+                CVBatchItem(
+                    batch_id=batch.id,
+                    application_id=application.id,
+                    document_id=document.id,
+                    filename=filename,
+                    status="uploaded",
+                )
+            )
+        batch.status = "uploaded"
+        audit(
+            db,
+            org.id,
+            user.id,
+            "cv_batch.uploaded",
+            "cv_batch",
+            batch.id,
+            {"job_id": str(job.id), "files": len(files)},
+        )
+        db.commit()
+        process_cv_batch.delay(str(batch.id))
+        batch = db.scalar(
+            select(CVBatch)
+            .options(selectinload(CVBatch.items))
+            .where(CVBatch.id == batch.id)
+        )
+        return batch_view(batch)
+
+    @app.get(
+        f"{settings.api_prefix}/cv-batches/{{batch_id}}",
+        response_model=BatchView,
+    )
+    def get_cv_batch(batch_id: uuid.UUID, ctx=Depends(tenant)):
+        db, org, _ = ctx
+        batch = db.scalar(
+            select(CVBatch)
+            .options(selectinload(CVBatch.items))
+            .where(CVBatch.id == batch_id, CVBatch.organization_id == org.id)
+        )
+        if not batch:
+            raise HTTPException(404, "CV batch not found")
+        return batch_view(batch)
+
+    @app.post(
+        f"{settings.api_prefix}/cv-batches/{{batch_id}}/retry",
+        response_model=BatchView,
+        status_code=202,
+    )
+    def retry_cv_batch(batch_id: uuid.UUID, ctx=Depends(tenant)):
+        db, org, user = ctx
+        batch = db.scalar(
+            select(CVBatch)
+            .options(selectinload(CVBatch.items))
+            .where(CVBatch.id == batch_id, CVBatch.organization_id == org.id)
+        )
+        if not batch:
+            raise HTTPException(404, "CV batch not found")
+        for item in batch.items:
+            if item.status == "failed":
+                item.status = "uploaded"
+                item.error = ""
+        batch.status = "uploaded"
+        audit(db, org.id, user.id, "cv_batch.retried", "cv_batch", batch.id)
+        db.commit()
+        process_cv_batch.delay(str(batch.id))
+        return batch_view(batch)
+
     @app.get(f"{settings.api_prefix}/applications", response_model=list[ApplicationView])
     def list_applications(
-        job_id: uuid.UUID | None = None, stage: str | None = None, ctx=Depends(tenant)
+        job_id: uuid.UUID | None = None,
+        stage: str | None = None,
+        ranking_status: str | None = None,
+        min_score: int | None = None,
+        required_gap: bool | None = None,
+        sort: str = "-score",
+        ctx=Depends(tenant),
     ):
         db, org, _ = ctx
-        query = application_query(org.id).order_by(Application.created_at.desc())
+        query = application_query(org.id)
         if job_id:
             query = query.where(Application.job_id == job_id)
         if stage:
             query = query.where(Application.stage == stage)
+        if ranking_status:
+            query = query.where(Application.ranking_status == ranking_status)
+        if min_score is not None:
+            query = query.where(Application.score >= min_score)
+        if required_gap is True:
+            query = query.where(func.jsonb_array_length(Application.required_gaps) > 0)
+        elif required_gap is False:
+            query = query.where(func.jsonb_array_length(Application.required_gaps) == 0)
+        query = query.order_by(
+            Application.score.asc().nullslast()
+            if sort == "score"
+            else Application.created_at.desc()
+            if sort == "-created_at"
+            else Application.score.desc().nullslast()
+        )
         return [application_view(item) for item in db.scalars(query).unique().all()]
 
     @app.post(
@@ -439,6 +676,75 @@ def create_app() -> FastAPI:
         db.commit()
         application = db.scalar(application_query(org.id).where(Application.id == application.id))
         return application_view(application)
+
+    @app.post(
+        f"{settings.api_prefix}/jobs/{{job_id}}/rank-all",
+        response_model=BatchView,
+        status_code=202,
+    )
+    def rank_all_applications(job_id: uuid.UUID, ctx=Depends(tenant)):
+        db, org, user = ctx
+        job = db.scalar(
+            select(Job).where(Job.id == job_id, Job.organization_id == org.id)
+        )
+        if not job:
+            raise HTTPException(404, "Job not found")
+        applications = (
+            db.scalars(application_query(org.id).where(Application.job_id == job.id))
+            .unique()
+            .all()
+        )
+        queued: list[tuple[Application, CandidateDocument]] = []
+        for application in applications:
+            document = db.scalar(
+                select(CandidateDocument)
+                .where(
+                    CandidateDocument.candidate_id == application.candidate_id,
+                    CandidateDocument.status == "parsed",
+                )
+                .order_by(CandidateDocument.created_at.desc())
+            )
+            if document:
+                queued.append((application, document))
+        if not queued:
+            raise HTTPException(422, "No parsed CVs are available for this job")
+        batch = CVBatch(
+            organization_id=org.id,
+            job_id=job.id,
+            uploaded_by_id=user.id,
+            status="uploaded",
+            total_files=len(queued),
+        )
+        db.add(batch)
+        db.flush()
+        for application, document in queued:
+            application.ranking_status = "queued"
+            db.add(
+                CVBatchItem(
+                    batch_id=batch.id,
+                    application_id=application.id,
+                    document_id=document.id,
+                    filename=document.filename,
+                    status="uploaded",
+                )
+            )
+        audit(
+            db,
+            org.id,
+            user.id,
+            "job.rank_all_queued",
+            "job",
+            job.id,
+            {"applications": len(queued), "batch_id": str(batch.id)},
+        )
+        db.commit()
+        process_cv_batch.delay(str(batch.id))
+        batch = db.scalar(
+            select(CVBatch)
+            .options(selectinload(CVBatch.items))
+            .where(CVBatch.id == batch.id)
+        )
+        return batch_view(batch)
 
     @app.patch(
         f"{settings.api_prefix}/applications/{{application_id}}/stage",
@@ -491,29 +797,9 @@ def create_app() -> FastAPI:
         )
         if not document:
             raise HTTPException(422, "Upload and parse a CV before ranking")
-        criteria = [
-            Criterion(
-                name=item.name,
-                description=item.description,
-                weight=item.weight,
-                required=item.required,
-            )
-            for item in application.job.criteria
-        ]
-        if settings.google_api_key:
-            prompt = f"Approved criteria:\n{[item.model_dump() for item in criteria]}\n\nCandidate CV:\n{document.extracted_text}"
-            try:
-                ranking = await run_structured(
-                    ranking_agent(), prompt, user_id=str(user.id), session_id=str(application.id)
-                )
-                model = settings.gemini_model
-            except Exception:
-                ranking = deterministic_rank(criteria, document.extracted_text)
-                model = "deterministic-fallback-v1"
-        else:
-            ranking = deterministic_rank(criteria, document.extracted_text)
-            model = "deterministic-v1"
-        save_ranking(db, application, ranking, model)
+        ranking = await rank_application_record(
+            db, application, document, user_id=user.id
+        )
         audit(
             db,
             org.id,
@@ -521,10 +807,67 @@ def create_app() -> FastAPI:
             "application.ranked",
             "application",
             application.id,
-            {"model": model, "score": ranking.overall_score},
+            {"score": ranking.overall_score, "scoring_method": ranking.scoring_method},
         )
         db.commit()
         return ranking
+
+    def batch_view(batch: CVBatch) -> BatchView:
+        return BatchView(
+            id=batch.id,
+            job_id=batch.job_id,
+            status=batch.status,
+            total_files=batch.total_files,
+            completed_files=batch.completed_files,
+            failed_files=batch.failed_files,
+            created_at=batch.created_at,
+            items=[
+                BatchItemView(
+                    id=item.id,
+                    application_id=item.application_id,
+                    document_id=item.document_id,
+                    filename=item.filename,
+                    status=item.status,
+                    error=item.error,
+                )
+                for item in batch.items
+            ],
+        )
+    @app.get(
+        f"{settings.api_prefix}/applications/{{application_id}}/ranking",
+        response_model=RankingDetailView,
+    )
+    def ranking_detail(application_id: uuid.UUID, ctx=Depends(tenant)):
+        db, org, _ = ctx
+        application = db.scalar(
+            select(Application).where(
+                Application.id == application_id,
+                Application.organization_id == org.id,
+            )
+        )
+        if not application:
+            raise HTTPException(404, "Application not found")
+        run = db.scalar(
+            select(RankingRun)
+            .where(RankingRun.application_id == application.id)
+            .order_by(RankingRun.created_at.desc())
+        )
+        if not run:
+            raise HTTPException(404, "Application has not been ranked")
+        return RankingDetailView(
+            application_id=application.id,
+            overall_score=run.overall_score,
+            recommendation=run.recommendation,
+            evidence=run.evidence,
+            uncertainty=run.uncertainty,
+            required_gaps=application.required_gaps,
+            confidence=application.ranking_confidence or "low",
+            scoring_method=run.scoring_method,
+            model=run.model,
+            prompt_version=run.prompt_version,
+            status=run.status,
+            created_at=run.created_at,
+        )
 
     @app.get(f"{settings.api_prefix}/interviews", response_model=list[InterviewView])
     def list_interviews(ctx=Depends(tenant)):
@@ -757,14 +1100,13 @@ def create_app() -> FastAPI:
         _, _, user = ctx
         if sum(item.weight for item in payload.criteria) != 100:
             raise HTTPException(422, "Criterion weights must total 100")
-        if settings.google_api_key:
-            return await run_structured(
-                ranking_agent(),
-                payload.model_dump_json(),
-                user_id=str(user.id),
-                session_id=str(uuid.uuid4()),
-            )
-        return deterministic_rank(payload.criteria, payload.candidate_cv)
+        ranking, _, _ = await evaluate_cv(
+            payload.criteria,
+            payload.candidate_cv,
+            user_id=str(user.id),
+            session_id=str(uuid.uuid4()),
+        )
+        return ranking
 
     return app
 
