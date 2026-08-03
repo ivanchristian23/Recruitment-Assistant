@@ -11,6 +11,7 @@ from .schemas import (
     InterviewSummary,
     JobDescription,
     MessageContent,
+    RankingCriteriaProposal,
 )
 
 
@@ -68,6 +69,24 @@ def job_description_agent():
         + "\nWrite concise, inclusive, outcome-focused job descriptions.",
         response_format=ToolStrategy(JobDescription),
         name="job_description_agent",
+    )
+
+
+def ranking_criteria_agent():
+    return create_agent(
+        _model(),
+        tools=[],
+        system_prompt=SAFETY_PROMPT
+        + """
+Propose a practical CV-screening rubric for the supplied job title. Return 4-8 distinct,
+job-related criteria whose integer weights total exactly 100. Each description must state the
+specific evidence a recruiter should look for in a CV. Mark only genuinely essential criteria as
+required. Do not include culture fit, personality, age, nationality, gender, address, school
+prestige, employment gaps, photographs, or other protected characteristics and proxies. The
+proposal is an editable draft that requires recruiter approval.
+""",
+        response_format=ToolStrategy(RankingCriteriaProposal),
+        name="ranking_criteria_agent",
     )
 
 

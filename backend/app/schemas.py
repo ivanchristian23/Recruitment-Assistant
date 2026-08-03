@@ -3,7 +3,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 
 class CandidateStage(StrEnum):
@@ -93,6 +93,24 @@ class JobDescription(BaseModel):
     required_qualifications: list[str]
     preferred_qualifications: list[str]
     inclusive_closing: str
+
+
+class RankingCriteriaRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+
+
+class RankingCriteriaProposal(BaseModel):
+    criteria: list[Criterion] = Field(min_length=4, max_length=8)
+    rationale: str = ""
+
+    @model_validator(mode="after")
+    def validate_rubric(self):
+        if sum(item.weight for item in self.criteria) != 100:
+            raise ValueError("Criterion weights must total 100")
+        names = [item.name.strip().casefold() for item in self.criteria]
+        if any(not name for name in names) or len(names) != len(set(names)):
+            raise ValueError("Criterion names must be non-empty and unique")
+        return self
 
 
 class InterviewQuestionRequest(BaseModel):

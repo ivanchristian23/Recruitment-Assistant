@@ -341,6 +341,50 @@ def deterministic_rank(criteria: list[Criterion], cv_text: str) -> CandidateRank
     return calculate_ranking(criteria, deterministic_assessments(criteria, cv_text), cv_text)
 
 
+def default_ranking_criteria(title: str) -> list[Criterion]:
+    """Return a title-aware, editable rubric when an AI provider is not configured."""
+    normalized = title.strip().casefold()
+    if any(term in normalized for term in ("software", "developer", "engineer", "devops")):
+        return [
+            Criterion(name="Core technical skills", description="Evidence of the languages, platforms, and tools central to the role", weight=30, required=True),
+            Criterion(name="Relevant delivery experience", description="Evidence of delivering comparable systems or products in a relevant environment", weight=25, required=True),
+            Criterion(name="Technical problem solving", description="Examples of diagnosing constraints and implementing maintainable solutions", weight=20),
+            Criterion(name="Measurable outcomes", description="Documented improvements to reliability, performance, quality, cost, or delivery", weight=15),
+            Criterion(name="Team collaboration", description="Evidence of code review, documentation, mentoring, or cross-functional delivery", weight=10),
+        ]
+    if any(term in normalized for term in ("data", "analyst", "analytics", "scientist", "business intelligence")):
+        return [
+            Criterion(name="Analytical tools", description="Evidence of using the data, query, visualization, or statistical tools required by the role", weight=30, required=True),
+            Criterion(name="Relevant analysis experience", description="Evidence of solving comparable business or research questions with data", weight=25, required=True),
+            Criterion(name="Data quality and reasoning", description="Examples of validation, sound methodology, and clearly stated assumptions", weight=20),
+            Criterion(name="Business impact", description="Measurable outcomes influenced by the candidate's analysis", weight=15),
+            Criterion(name="Stakeholder communication", description="Evidence of presenting findings and recommendations to decision makers", weight=10),
+        ]
+    if any(term in normalized for term in ("recruit", "talent", "human resources", "hr ")):
+        return [
+            Criterion(name="Relevant recruitment experience", description="Evidence of hiring for comparable roles, functions, or markets", weight=30, required=True),
+            Criterion(name="Sourcing and assessment", description="Evidence of structured sourcing, screening, and job-related candidate assessment", weight=25, required=True),
+            Criterion(name="Hiring outcomes", description="Measurable evidence such as hiring volume, time-to-fill, quality, or conversion improvements", weight=20),
+            Criterion(name="Stakeholder partnership", description="Evidence of partnering with hiring managers and managing expectations", weight=15),
+            Criterion(name="Process and compliance", description="Evidence of accurate records, consistent processes, and fair hiring practices", weight=10),
+        ]
+    if any(term in normalized for term in ("sales", "account executive", "business development")):
+        return [
+            Criterion(name="Relevant sales experience", description="Evidence of selling comparable products or services to the relevant customer segment", weight=25, required=True),
+            Criterion(name="Revenue performance", description="Verifiable quota attainment, revenue, growth, retention, or pipeline outcomes", weight=30, required=True),
+            Criterion(name="Pipeline management", description="Evidence of prospecting, qualification, forecasting, and disciplined CRM use", weight=20),
+            Criterion(name="Customer engagement", description="Evidence of discovery, negotiation, presentation, and relationship management", weight=15),
+            Criterion(name="Cross-functional execution", description="Evidence of working with product, marketing, operations, or customer success", weight=10),
+        ]
+    return [
+        Criterion(name="Relevant experience", description=f"Evidence of responsibilities comparable to the {title.strip()} role", weight=30, required=True),
+        Criterion(name="Role-specific capabilities", description="Evidence of the core tools, knowledge, or methods needed to perform the role", weight=25, required=True),
+        Criterion(name="Demonstrated results", description="Specific and measurable outcomes from relevant work", weight=20),
+        Criterion(name="Problem solving", description="Examples of addressing relevant challenges with sound judgment", weight=15),
+        Criterion(name="Collaboration and communication", description="Evidence of effective delivery with relevant stakeholders or teams", weight=10),
+    ]
+
+
 def save_ranking(
     db: Session,
     application: Application,

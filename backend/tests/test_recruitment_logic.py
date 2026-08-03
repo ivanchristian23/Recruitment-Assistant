@@ -1,7 +1,7 @@
 from app.cv_parser import profile_from_text
 from app.ranking import redact_cv_for_ranking
-from app.schemas import CandidateAssessmentSet, CandidateEvidence, Criterion
-from app.services import calculate_ranking, deterministic_rank
+from app.schemas import CandidateAssessmentSet, CandidateEvidence, Criterion, RankingCriteriaProposal
+from app.services import calculate_ranking, default_ranking_criteria, deterministic_rank
 
 
 def test_profile_extracts_job_related_skills() -> None:
@@ -92,3 +92,18 @@ def test_ranking_input_redacts_contact_and_protected_fields() -> None:
     assert "+966 55 123 4567" not in redacted
     assert "Canadian" not in redacted
     assert "Python" in redacted
+
+
+def test_title_aware_criteria_are_valid_and_editable() -> None:
+    criteria = default_ranking_criteria("Senior Software Engineer")
+    proposal = RankingCriteriaProposal(criteria=criteria)
+    assert sum(item.weight for item in proposal.criteria) == 100
+    assert 4 <= len(proposal.criteria) <= 8
+    assert any("technical" in item.name.casefold() for item in proposal.criteria)
+    assert all(item.criterion_id == "" for item in proposal.criteria)
+
+
+def test_different_job_families_receive_different_criteria() -> None:
+    engineering = {item.name for item in default_ranking_criteria("Software Engineer")}
+    recruiting = {item.name for item in default_ranking_criteria("Recruitment Specialist")}
+    assert engineering != recruiting

@@ -12,6 +12,7 @@ from .ai import (
     interview_agent,
     interview_summary_agent,
     job_description_agent,
+    ranking_criteria_agent,
     run_structured,
 )
 from .config import get_settings
@@ -50,6 +51,8 @@ from .schemas import (
     JobCreate,
     JobDescription,
     JobDescriptionRequest,
+    RankingCriteriaProposal,
+    RankingCriteriaRequest,
     JobUpdate,
     JobView,
     MessageContent,
@@ -65,6 +68,7 @@ from .services import (
     audit,
     create_job_version,
     ensure_demo_tenant,
+    default_ranking_criteria,
     seed_demo_data,
 )
 from .ranking import evaluate_cv, rank_application_record
@@ -280,7 +284,9 @@ def create_app() -> FastAPI:
         data = payload.model_dump(exclude={"criteria"})
         job = Job(organization_id=org.id, **data)
         job.criteria = [
-            JobCriterion(**criterion.model_dump(), position=index)
+            JobCriterion(
+                **criterion.model_dump(exclude={"criterion_id"}), position=index
+            )
             for index, criterion in enumerate(payload.criteria)
         ]
         db.add(job)
@@ -343,6 +349,26 @@ def create_app() -> FastAPI:
             required_qualifications=payload.skills,
             preferred_qualifications=["Experience collaborating across functions"],
             inclusive_closing="We welcome applicants with transferable experience and varied career paths.",
+        )
+
+    @app.post(
+        f"{settings.api_prefix}/ai/ranking-criteria",
+        response_model=RankingCriteriaProposal,
+    )
+    async def generate_ranking_criteria(
+        payload: RankingCriteriaRequest, ctx=Depends(tenant)
+    ):
+        _, _, user = ctx
+        if settings.google_api_key:
+            return await run_structured(
+                ranking_criteria_agent(),
+                payload.model_dump_json(),
+                user_id=str(user.id),
+                session_id=str(uuid.uuid4()),
+            )
+        return RankingCriteriaProposal(
+            criteria=default_ranking_criteria(payload.title),
+            rationale="Title-aware starter rubric generated locally; recruiter review is required.",
         )
 
     @app.get(f"{settings.api_prefix}/candidates", response_model=list[CandidateView])

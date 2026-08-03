@@ -17,6 +17,12 @@ type Runner = <T>(label: string, task: () => Promise<T>) => Promise<T | undefine
 const nav = ["Overview", "Jobs", "Candidates", "Interviews", "Messages"];
 const stages = ["applied", "screening", "interview", "offer", "hired", "rejected"];
 const colors = ["coral", "blue", "violet", "green"];
+const initialCriteria: Criterion[] = [
+  { name: "Relevant experience", description: "Evidence of comparable responsibilities", weight: 35, required: true },
+  { name: "Core skills", description: "Role-specific tools and capabilities", weight: 30, required: true },
+  { name: "Results", description: "Evidence of measurable outcomes", weight: 20, required: false },
+  { name: "Collaboration", description: "Cross-functional communication", weight: 15, required: false },
+];
 
 export default function Home() {
   const [activeNav, setActiveNav] = useState("Overview");
@@ -161,12 +167,9 @@ function Stat({ icon, value, label, note, tone }: { icon: string; value: string 
 
 function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner }) {
   const [generated, setGenerated] = useState("");
-  const [criteria, setCriteria] = useState<Criterion[]>([
-    { name: "Relevant experience", description: "Evidence of comparable responsibilities", weight: 35, required: true },
-    { name: "Core skills", description: "Role-specific tools and capabilities", weight: 30, required: true },
-    { name: "Results", description: "Evidence of measurable outcomes", weight: 20, required: false },
-    { name: "Collaboration", description: "Cross-functional communication", weight: 15, required: false },
-  ]);
+  const [jobTitle, setJobTitle] = useState("");
+  const [criteriaNote, setCriteriaNote] = useState("");
+  const [criteria, setCriteria] = useState<Criterion[]>(initialCriteria);
   const totalWeight = criteria.reduce((sum, item) => sum + item.weight, 0);
   function updateCriterion(index: number, patch: Partial<Criterion>) {
     setCriteria((current) => current.map((item, position) => position === index ? { ...item, ...patch } : item));
@@ -176,7 +179,25 @@ function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner 
     const form = event.currentTarget;
     const data = new FormData(form);
     const result = await run("Job creation", () => api<Job>("/jobs", { method: "POST", body: JSON.stringify({ title: data.get("title"), department: data.get("department"), location: data.get("location"), employment_type: "full-time", description: data.get("description"), hiring_manager: data.get("manager"), status: "open", criteria }) }));
-    if (result) form.reset();
+    if (result) {
+      form.reset();
+      setJobTitle("");
+      setCriteriaNote("");
+      setCriteria(initialCriteria);
+    }
+  }
+  async function generateCriteria() {
+    const title = jobTitle.trim();
+    if (title.length < 2) return;
+    await run("Ranking criteria generation", async () => {
+      const result = await api<{ criteria: Criterion[]; rationale: string }>("/ai/ranking-criteria", {
+        method: "POST",
+        body: JSON.stringify({ title }),
+      });
+      setCriteria(result.criteria);
+      setCriteriaNote(result.rationale || "AI-generated draft. Review and edit before saving.");
+      return result;
+    });
   }
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -189,8 +210,9 @@ function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner 
   }
   return <section className="management-grid">
     <article className="panel job-builder"><div className="panel-head"><div><h2>Create a job and scoring rubric</h2><p>Approve each job-related requirement before ranking.</p></div><span className={totalWeight === 100 ? "weight-total valid" : "weight-total"}>{totalWeight}%</span></div>
-      <form className="form-stack" onSubmit={submit}><Field name="title" label="Job title" required /><div className="form-row"><Field name="department" label="Department" /><Field name="location" label="Location" /></div><Field name="manager" label="Hiring manager" /><label>Job description<textarea name="description" rows={4} required /></label>
-        <div className="criteria-editor"><div className="criteria-title"><strong>Approved ranking criteria</strong><button type="button" onClick={() => setCriteria((current) => [...current, { name: "", description: "", weight: 0, required: false }])}>+ Add criterion</button></div>
+      <form className="form-stack" onSubmit={submit}><label>Job title<input name="title" required value={jobTitle} onChange={(event) => setJobTitle(event.target.value)} /></label><div className="form-row"><Field name="department" label="Department" /><Field name="location" label="Location" /></div><Field name="manager" label="Hiring manager" /><label>Job description<textarea name="description" rows={4} required /></label>
+        <div className="criteria-editor"><div className="criteria-title"><strong>Approved ranking criteria</strong><div className="criteria-actions"><button type="button" disabled={!!busy || jobTitle.trim().length < 2} onClick={() => void generateCriteria()}>✦ Generate from title</button><button type="button" onClick={() => setCriteria((current) => [...current, { name: "", description: "", weight: 0, required: false }])}>+ Add criterion</button></div></div>
+          {criteriaNote && <p className="criteria-note">{criteriaNote} All criteria remain editable and require recruiter approval.</p>}
           {criteria.map((criterion, index) => <div className="criterion-editor" key={index}><input aria-label={`Criterion ${index + 1} name`} value={criterion.name} onChange={(event) => updateCriterion(index, { name: event.target.value })} placeholder="Requirement" /><input aria-label={`Criterion ${index + 1} description`} value={criterion.description} onChange={(event) => updateCriterion(index, { description: event.target.value })} placeholder="Expected evidence" /><input aria-label={`Criterion ${index + 1} weight`} type="number" min="0" max="100" value={criterion.weight} onChange={(event) => updateCriterion(index, { weight: Number(event.target.value) })} /><label className="required-check"><input type="checkbox" checked={criterion.required} onChange={(event) => updateCriterion(index, { required: event.target.checked })} />Required</label><button type="button" aria-label={`Remove ${criterion.name}`} onClick={() => setCriteria((current) => current.filter((_, position) => position !== index))}>×</button></div>)}
         </div><button className="primary" disabled={!!busy || totalWeight !== 100 || criteria.some((item) => !item.name.trim())}>Create open job</button></form>
     </article>
