@@ -341,9 +341,9 @@ def deterministic_rank(criteria: list[Criterion], cv_text: str) -> CandidateRank
     return calculate_ranking(criteria, deterministic_assessments(criteria, cv_text), cv_text)
 
 
-def default_ranking_criteria(title: str) -> list[Criterion]:
-    """Return a title-aware, editable rubric when an AI provider is not configured."""
-    normalized = title.strip().casefold()
+def default_ranking_criteria(title: str, job_description: str = "") -> list[Criterion]:
+    """Return a role-aware, editable rubric when an AI provider is not configured."""
+    normalized = f"{title}\n{job_description}".strip().casefold()
     if any(term in normalized for term in ("software", "developer", "engineer", "devops")):
         return [
             Criterion(name="Core technical skills", description="Evidence of the languages, platforms, and tools central to the role", weight=30, required=True),

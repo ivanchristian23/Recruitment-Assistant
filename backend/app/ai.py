@@ -78,12 +78,14 @@ def ranking_criteria_agent():
         tools=[],
         system_prompt=SAFETY_PROMPT
         + """
-Propose a practical CV-screening rubric for the supplied job title. Return 4-8 distinct,
-job-related criteria whose integer weights total exactly 100. Each description must state the
-specific evidence a recruiter should look for in a CV. Mark only genuinely essential criteria as
-required. Do not include culture fit, personality, age, nationality, gender, address, school
-prestige, employment gaps, photographs, or other protected characteristics and proxies. The
-proposal is an editable draft that requires recruiter approval.
+Propose a practical CV-screening rubric using both the supplied job title and job description.
+Prioritize responsibilities, skills, experience, qualifications, and outcomes explicitly stated in
+the description; do not invent requirements that are not supported by it. Return 4-8 distinct,
+job-related criteria whose integer weights total exactly 100. Each criterion description must state
+the specific evidence a recruiter should look for in a CV. Mark a criterion as required only when
+the job description clearly makes it essential. Do not include culture fit, personality, age,
+nationality, gender, address, school prestige, employment gaps, photographs, or other protected
+characteristics and proxies. The proposal is an editable draft that requires recruiter approval.
 """,
         response_format=ToolStrategy(RankingCriteriaProposal),
         name="ranking_criteria_agent",

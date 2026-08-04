@@ -107,3 +107,11 @@ def test_different_job_families_receive_different_criteria() -> None:
     engineering = {item.name for item in default_ranking_criteria("Software Engineer")}
     recruiting = {item.name for item in default_ranking_criteria("Recruitment Specialist")}
     assert engineering != recruiting
+
+
+def test_fallback_uses_job_description_to_identify_job_family() -> None:
+    criteria = default_ranking_criteria(
+        "Specialist",
+        "Build and maintain software services using Python, APIs, testing, and code review.",
+    )
+    assert any("technical" in item.name.casefold() for item in criteria)

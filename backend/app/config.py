@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     object_storage_secret_key: str = "atlas-secret"
     object_storage_bucket: str = "atlas-recruit-cvs"
     object_storage_region: str = "us-east-1"
+    object_storage_server_side_encryption: str = ""
     max_cv_size_mb: int = 10
     max_batch_files: int = 200
     max_batch_total_mb: int = 250

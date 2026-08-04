@@ -97,6 +97,7 @@ class JobDescription(BaseModel):
 
 class RankingCriteriaRequest(BaseModel):
     title: str = Field(min_length=2, max_length=180)
+    job_description: str = Field(min_length=20, max_length=10_000)
 
 
 class RankingCriteriaProposal(BaseModel):

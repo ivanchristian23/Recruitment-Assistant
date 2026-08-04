@@ -26,9 +26,11 @@ Stop containers with `docker compose down`. Add `-v` only when you intentionally
 
 For production, set `REQUIRE_MALWARE_SCAN=true` and provide `CLAMD_HOST`. Without that flag, an unavailable scanner is recorded rather than blocking local development.
 
+Local MinIO runs without a KMS, so leave `OBJECT_STORAGE_SERVER_SIDE_ENCRYPTION` blank and protect the Ubuntu data disk with host/volume encryption. Set it to `AES256` only after configuring MinIO KMS/SSE; otherwise MinIO rejects CV uploads that request server-side encryption.
+
 ## Implemented workflows
 
-- Generate title-aware ranking criteria with AI, edit the proposed evidence and weights, then create or update jobs only after recruiter approval; every approved rubric is versioned.
+- Generate title-and-description-aware ranking criteria with AI, edit the proposed evidence and weights, then create or update jobs only after recruiter approval; every approved rubric is versioned.
 - Upload up to 200 PDF/DOCX CVs to one job, store them in MinIO, and monitor per-file progress.
 - Validate file signatures, optionally scan with ClamAV, and OCR scanned PDF pages with Tesseract.
 - Add candidates to jobs, update stages, and retain stage history.
@@ -42,7 +44,7 @@ For production, set `REQUIRE_MALWARE_SCAN=true` and provide `CLAMD_HOST`. Withou
 
 ## Bulk CV ranking
 
-1. Enter a job title, select **Generate from title**, review or edit the proposed criteria, and ensure the weights total 100% before creating the job.
+1. Enter a job title and job description, select **Generate from job details**, review or edit the proposed criteria, and ensure the weights total 100% before creating the job.
 2. Open **Candidates**, select the job, and upload the CV files.
 3. Celery processes parsing/OCR and ranking on background queues.
 4. The UI reports batch progress and sorts completed candidates by match score.

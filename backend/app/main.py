@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -77,6 +78,7 @@ from .tasks import process_candidate_document, process_cv_batch
 
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -367,8 +369,8 @@ def create_app() -> FastAPI:
                 session_id=str(uuid.uuid4()),
             )
         return RankingCriteriaProposal(
-            criteria=default_ranking_criteria(payload.title),
-            rationale="Title-aware starter rubric generated locally; recruiter review is required.",
+            criteria=default_ranking_criteria(payload.title, payload.job_description),
+            rationale="Title-and-description-aware starter rubric generated locally; recruiter review is required.",
         )
 
     @app.get(f"{settings.api_prefix}/candidates", response_model=list[CandidateView])
@@ -430,6 +432,7 @@ def create_app() -> FastAPI:
         try:
             checksum = put_cv(storage_key, content, content_type)
         except Exception as exc:
+            logger.exception("CV storage upload failed")
             raise HTTPException(503, "CV storage is unavailable") from exc
         document = CandidateDocument(
             organization_id=org.id,
@@ -551,6 +554,7 @@ def create_app() -> FastAPI:
             try:
                 checksum = put_cv(storage_key, content, content_type)
             except Exception as exc:
+                logger.exception("CV batch storage upload failed")
                 raise HTTPException(503, "CV storage is unavailable") from exc
             document = CandidateDocument(
                 organization_id=org.id,
