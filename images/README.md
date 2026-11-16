@@ -1,2 +1,2 @@
-![description](images/Ai-recruitment-home-page.png)
+![home-page](Ai-recruitment-home-page.png)
 
