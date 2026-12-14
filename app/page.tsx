@@ -170,6 +170,8 @@ function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner 
   const [jobTitle, setJobTitle] = useState("");
   const [jobDescription, setJobDescription] = useState("");
   const [criteriaNote, setCriteriaNote] = useState("");
+  const [editingJob, setEditingJob] = useState<Job | null>(null);
+  const [editedDescription, setEditedDescription] = useState("");
   const [criteria, setCriteria] = useState<Criterion[]>(initialCriteria);
   const totalWeight = criteria.reduce((sum, item) => sum + item.weight, 0);
   function updateCriterion(index: number, patch: Partial<Criterion>) {
@@ -202,6 +204,22 @@ function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner 
       return result;
     });
   }
+  function startDescriptionEdit(job: Job) {
+    setEditingJob(job);
+    setEditedDescription(job.description);
+  }
+  async function saveDescription(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingJob || editedDescription.trim().length < 20) return;
+    const result = await run("Job description update", () => api<Job>(`/jobs/${editingJob.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ description: editedDescription.trim() }),
+    }));
+    if (result) {
+      setEditingJob(null);
+      setEditedDescription("");
+    }
+  }
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -220,7 +238,7 @@ function JobsView({ jobs, busy, run }: { jobs: Job[]; busy: string; run: Runner 
         </div><button className="primary" disabled={!!busy || totalWeight !== 100 || criteria.some((item) => !item.name.trim())}>Create open job</button></form>
     </article>
     <article className="panel"><div className="panel-head"><div><h2>Job-description generator</h2><p>Generate a draft, then approve its rubric yourself.</p></div></div><form className="form-stack" onSubmit={generate}><Field name="jd_title" label="Job title" required /><div className="form-row"><Field name="jd_department" label="Department" /><Field name="jd_location" label="Location" /></div><label>Success outcomes<textarea name="outcomes" rows={3} placeholder="Launch the onboarding flow&#10;Improve conversion by 10%" /></label><Field name="skills" label="Skills (comma separated)" /><button disabled={!!busy}>✦ Generate description</button>{generated && <textarea className="generated" value={generated} onChange={(event) => setGenerated(event.target.value)} rows={11} />}</form></article>
-    <article className="panel wide"><div className="panel-head"><div><h2>Open roles</h2><p>{jobs.length} roles with versioned scoring criteria</p></div></div><div className="data-table">{jobs.map((job) => <div className="data-row" key={job.id}><span><strong>{job.title}</strong><small>{job.department} · {job.location}</small></span><span>{job.criteria.length} criteria</span><span>{job.application_count} candidates</span><span className={`stage ${job.status}`}>{job.status}</span></div>)}</div></article>
+    <article className="panel wide"><div className="panel-head"><div><h2>Open roles</h2><p>{jobs.length} roles with versioned scoring criteria</p></div></div>{editingJob && <form className="job-edit-form" onSubmit={saveDescription}><div><strong>Edit {editingJob.title}</strong><small>Saving creates a new auditable job version without changing its approved criteria.</small></div><label>Job description<textarea rows={6} required minLength={20} value={editedDescription} onChange={(event) => setEditedDescription(event.target.value)} /></label><div><button type="button" onClick={() => setEditingJob(null)}>Cancel</button><button className="primary" disabled={!!busy || editedDescription.trim().length < 20}>Save description</button></div></form>}<div className="data-table">{jobs.map((job) => <div className="data-row" key={job.id}><span><strong>{job.title}</strong><small>{job.department} · {job.location}</small></span><span>{job.criteria.length} criteria</span><span>{job.application_count} candidates</span><span className="job-row-actions"><span className={`stage ${job.status}`}>{job.status}</span><button type="button" onClick={() => startDescriptionEdit(job)}>Edit description</button></span></div>)}</div></article>
   </section>;
 }
 

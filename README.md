@@ -31,6 +31,7 @@ Local MinIO runs without a KMS, so leave `OBJECT_STORAGE_SERVER_SIDE_ENCRYPTION`
 ## Implemented workflows
 
 - Generate title-and-description-aware ranking criteria with AI, edit the proposed evidence and weights, then create or update jobs only after recruiter approval; every approved rubric is versioned.
+- Edit an existing job description without replacing its approved criteria; each description change creates an auditable job version.
 - Upload up to 200 PDF/DOCX CVs to one job, store them in MinIO, and monitor per-file progress.
 - Validate file signatures, optionally scan with ClamAV, and OCR scanned PDF pages with Tesseract.
 - Add candidates to jobs, update stages, and retain stage history.
